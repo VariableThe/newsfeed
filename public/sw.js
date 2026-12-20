@@ -16,10 +16,36 @@ const manifestIcons = [
 
 const STATIC_SHELL = [...SHELL, ...manifestIcons]
 
+// The hashed bundles a built shell loads (Vite emits them under /assets/)
+const SHELL_ASSET = /(?:src|href)="(\/assets\/[^"]+)"/g
+
+function shellAssets(html) {
+  return Array.from(html.matchAll(SHELL_ASSET), (match) => match[1])
+}
+
+// Store a newly deployed shell only once the bundles it loads are cached too,
+// so a later offline launch never gets a shell whose script is missing.
+// Does nothing while the cached shell is current.
+async function refreshShell(cache) {
+  const networkResp = await fetch('/index.html')
+  if (!networkResp.ok) return
+  const html = await networkResp.clone().text()
+  const current = await cache.match('/index.html')
+  if (current && (await current.text()) === html) return
+  await cache.addAll(shellAssets(html))
+  await cache.put('/index.html', networkResp)
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => {
-      return cache.addAll(STATIC_SHELL)
+    caches.open(CACHE).then(async (cache) => {
+      await cache.addAll(STATIC_SHELL)
+      // A first visit loads its bundles before this worker controls the page,
+      // so they have to be cached here for the next launch to work offline
+      const shell = await cache.match('/index.html')
+      if (shell) {
+        await cache.addAll(shellAssets(await shell.text()))
+      }
     }).then(() => {
       self.skipWaiting()
     })
@@ -87,17 +113,12 @@ self.addEventListener('fetch', (event) => {
       (async () => {
         const cache = await caches.open(CACHE)
         const cached = await cache.match('/index.html')
-        // Cached shell: return it now and revalidate without blocking the response
+        // Cached shell: return it now and revalidate without blocking the response.
+        // The fresh shell has to land under the key read above, or it is never served.
         if (cached) {
-          fetch(event.request)
-            .then((networkResp) => {
-              if (networkResp.ok) {
-                return cache.put(event.request, networkResp.clone())
-              }
-            })
-            .catch(() => {
-              // Background revalidation must never affect the served response
-            })
+          refreshShell(cache).catch(() => {
+            // Background revalidation must never affect the served response
+          })
           return cached
         }
         // No shell cached, fall back to network without throwing

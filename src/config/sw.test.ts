@@ -26,6 +26,8 @@ interface SwFetchEvent {
 
 type SwFetchHandler = (event: SwFetchEvent) => void;
 
+type SwInstallHandler = (event: { waitUntil: (work: Promise<unknown>) => void }) => void;
+
 /** Minimal stand-in for the global Response the worker synthesises. */
 class FakeResponse {
     readonly status: number;
@@ -65,7 +67,7 @@ class FakeResponse {
 
 interface HarnessOptions {
     /** Network behaviour for every fetch() the worker makes. */
-    fetchImpl: (request: SwRequest) => Promise<FakeResponse>;
+    fetchImpl: (request: SwRequest | string) => Promise<FakeResponse>;
     /** Paths already in the shell cache, mirroring the install-time precache. */
     cachedPaths?: string[];
 }
@@ -76,7 +78,9 @@ interface Dispatch {
 }
 
 interface Harness {
-    fetchMock: Mock<(request: SwRequest) => Promise<FakeResponse>>;
+    fetchMock: Mock<(request: SwRequest | string) => Promise<FakeResponse>>;
+    /** Run the worker's install handler to completion. */
+    install: () => Promise<void>;
     /** Fire a synthetic fetch event and report what the worker responded with. */
     dispatch: (request: SwRequest) => Dispatch;
     /** Fire a synthetic same-origin navigation; fails if not intercepted. */
@@ -96,18 +100,27 @@ function createHarness(options: HarnessOptions): Harness {
         store.set(cacheKey(path), new FakeResponse(SHELL_BODY, { headers: { 'Content-Type': 'text/html' } }));
     }
 
+    const fetchMock = vi.fn((request: SwRequest | string) => options.fetchImpl(request));
+
     const cacheApi = {
-        addAll: async () => {},
+        // Like Cache.addAll: fetch every request and store nothing unless all of them are ok.
+        addAll: async (requests: string[]) => {
+            const responses = await Promise.all(requests.map((request) => fetchMock(request)));
+            if (responses.some((response) => !response.ok)) {
+                throw new TypeError('addAll: a response was not ok');
+            }
+            requests.forEach((request, index) => store.set(cacheKey(request), responses[index]));
+        },
         match: async (request: string | SwRequest) => store.get(cacheKey(request)),
         put: async (request: string | SwRequest, response: FakeResponse) => {
             store.set(cacheKey(request), response);
         },
     };
 
-    const listeners = new Map<string, SwFetchHandler>();
+    const listeners = new Map<string, SwFetchHandler | SwInstallHandler>();
     const selfShim = {
         location: { origin: ORIGIN },
-        addEventListener: (type: string, handler: SwFetchHandler) => {
+        addEventListener: (type: string, handler: SwFetchHandler | SwInstallHandler) => {
             listeners.set(type, handler);
         },
         skipWaiting: () => {},
@@ -119,17 +132,29 @@ function createHarness(options: HarnessOptions): Harness {
     };
     const clientsShim = { claim: () => {} };
 
-    const fetchMock = vi.fn((request: SwRequest) => options.fetchImpl(request));
-
     // Evaluate the real worker source with the service-worker globals injected.
     const evaluate = new Function('self', 'caches', 'clients', 'fetch', 'Response', swSource);
     evaluate(selfShim, cachesShim, clientsShim, fetchMock, FakeResponse);
 
-    const registered = listeners.get('fetch');
+    const registered = listeners.get('fetch') as SwFetchHandler | undefined;
     if (registered === undefined) {
         throw new Error('public/sw.js did not register a fetch listener');
     }
     const onFetch: SwFetchHandler = registered;
+
+    const install = async (): Promise<void> => {
+        const onInstall = listeners.get('install') as SwInstallHandler | undefined;
+        if (onInstall === undefined) {
+            throw new Error('public/sw.js did not register an install listener');
+        }
+        let work: Promise<unknown> = Promise.resolve();
+        onInstall({
+            waitUntil: (promise: Promise<unknown>) => {
+                work = promise;
+            },
+        });
+        await work;
+    };
 
     const dispatch = (request: SwRequest): Dispatch => {
         let response: Promise<FakeResponse> | undefined;
@@ -144,6 +169,7 @@ function createHarness(options: HarnessOptions): Harness {
 
     return {
         fetchMock,
+        install,
         dispatch,
         cachedPaths: () => [...store.keys()],
         navigate: (path: string) => {
@@ -312,5 +338,98 @@ describe('public/sw.js offline navigation', () => {
         expect(harness.fetchMock).toHaveBeenCalledTimes(1);
         const response = await result.response;
         expect(await response?.text()).toBe('<html>other origin</html>');
+    });
+});
+
+const SHELL_V1 =
+    '<html><head><script type="module" crossorigin src="/assets/index-v1.js"></script>'
+    + '<link rel="stylesheet" crossorigin href="/assets/index-v1.css"></head></html>';
+const SHELL_V2 = SHELL_V1.replaceAll('-v1.', '-v2.');
+const V1_BUNDLES = ['/assets/index-v1.js', '/assets/index-v1.css'];
+const V2_BUNDLES = ['/assets/index-v2.js', '/assets/index-v2.css'];
+
+/** A deployment as the worker sees it: the shell, its bundles, 404 for any other bundle. */
+function deployment(shell: string, bundles: string[]): (request: SwRequest | string) => Promise<FakeResponse> {
+    return async (request) => {
+        const path = cacheKey(request);
+        if (path === '/' || path === '/index.html') return htmlResponse(shell);
+        if (bundles.includes(path)) return new FakeResponse(`bundle ${path}`);
+        if (path.startsWith('/assets/')) return new FakeResponse('Not Found', { status: 404 });
+        return new FakeResponse(`static ${path}`);
+    };
+}
+
+/** Let the worker's background revalidation finish. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function fetchBundle(harness: Harness, path: string): Promise<FakeResponse | undefined> {
+    return harness.dispatch({ url: `${ORIGIN}${path}`, method: 'GET', mode: 'cors' }).response;
+}
+
+describe('public/sw.js shell updates', () => {
+    it('caches the bundles at install, so the launch after a first visit works offline', async () => {
+        let online = true;
+        const network = deployment(SHELL_V1, V1_BUNDLES);
+        const harness = createHarness({ fetchImpl: (request) => (online ? network(request) : offline()) });
+
+        await harness.install();
+        online = false;
+
+        expect(await (await harness.navigate('/')).text()).toBe(SHELL_V1);
+        for (const bundle of V1_BUNDLES) {
+            expect((await fetchBundle(harness, bundle))?.status).toBe(200);
+        }
+    });
+
+    it('serves a newly deployed shell from the next launch on', async () => {
+        let network = deployment(SHELL_V1, V1_BUNDLES);
+        const harness = createHarness({ fetchImpl: (request) => network(request) });
+        await harness.install();
+        network = deployment(SHELL_V2, V2_BUNDLES);
+
+        // Stale-while-revalidate: this launch still gets the cached shell...
+        expect(await (await harness.navigate('/')).text()).toBe(SHELL_V1);
+        await settle();
+        // ...and the next one gets the deployed shell.
+        expect(await (await harness.navigate('/')).text()).toBe(SHELL_V2);
+    });
+
+    it('caches the new bundles before serving the new shell, so the next launch works offline', async () => {
+        let online = true;
+        let network = deployment(SHELL_V1, V1_BUNDLES);
+        const harness = createHarness({ fetchImpl: (request) => (online ? network(request) : offline()) });
+        await harness.install();
+        network = deployment(SHELL_V2, V2_BUNDLES);
+        await harness.navigate('/');
+        await settle();
+        online = false;
+
+        expect(await (await harness.navigate('/')).text()).toBe(SHELL_V2);
+        for (const bundle of V2_BUNDLES) {
+            expect((await fetchBundle(harness, bundle))?.status).toBe(200);
+        }
+    });
+
+    it('keeps the cached shell when a bundle of the new one cannot be fetched', async () => {
+        let network = deployment(SHELL_V1, V1_BUNDLES);
+        const harness = createHarness({ fetchImpl: (request) => network(request) });
+        await harness.install();
+        network = deployment(SHELL_V2, ['/assets/index-v2.js']);
+
+        await harness.navigate('/');
+        await settle();
+
+        expect(await (await harness.navigate('/')).text()).toBe(SHELL_V1);
+    });
+
+    it('fetches only the shell on a launch when nothing new was deployed', async () => {
+        const harness = createHarness({ fetchImpl: deployment(SHELL_V1, V1_BUNDLES) });
+        await harness.install();
+        harness.fetchMock.mockClear();
+
+        await harness.navigate('/');
+        await settle();
+
+        expect(harness.fetchMock.mock.calls.map(([request]) => cacheKey(request))).toEqual(['/index.html']);
     });
 });
