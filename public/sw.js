@@ -5,7 +5,7 @@
 
 const CACHE = 'newsfeed-v2'
 const RUNTIME = 'newsfeed-feeds-v2'
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg']
+const SHELL = '/index.html'
 
 // Extract existing icon paths from manifest for precaching
 const manifestIcons = [
@@ -14,38 +14,43 @@ const manifestIcons = [
   '/icons-512-maskable.png',
 ]
 
-const STATIC_SHELL = [...SHELL, ...manifestIcons]
+const STATIC_SHELL = ['/manifest.webmanifest', '/favicon.svg', ...manifestIcons]
 
 // The hashed bundles a built shell loads (Vite emits them under /assets/)
 const SHELL_ASSET = /(?:src|href)="(\/assets\/[^"]+)"/g
 
 function shellAssets(html) {
-  return Array.from(html.matchAll(SHELL_ASSET), (match) => match[1])
+  return [...new Set(Array.from(html.matchAll(SHELL_ASSET), (match) => match[1]))]
 }
 
-// Store a newly deployed shell only once the bundles it loads are cached too,
-// so a later offline launch never gets a shell whose script is missing.
-// Does nothing while the cached shell is current.
-async function refreshShell(cache) {
-  const networkResp = await fetch('/index.html')
-  if (!networkResp.ok) return
-  const html = await networkResp.clone().text()
-  const current = await cache.match('/index.html')
-  if (current && (await current.text()) === html) return
-  await cache.addAll(shellAssets(html))
-  await cache.put('/index.html', networkResp)
+// Both install and refresh replace the shell last. A missing bundle must
+// leave the previous shell and its hashed assets available to the old worker.
+async function cacheShell(cache, response, assets) {
+  await cache.addAll(assets)
+  await cache.put(SHELL, response)
+}
+
+async function refreshShell(cache, cached) {
+  const response = await fetch(SHELL, { cache: 'no-cache' })
+  if (!response.ok) return
+  const html = await response.clone().text()
+  const assets = shellAssets(html)
+  if (await cached.clone().text() === html) {
+    const cachedAssets = await Promise.all(assets.map((path) => cache.match(path)))
+    if (cachedAssets.every(Boolean)) return
+  }
+  await cacheShell(cache, response, assets)
 }
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE).then(async (cache) => {
-      await cache.addAll(STATIC_SHELL)
-      // A first visit loads its bundles before this worker controls the page,
-      // so they have to be cached here for the next launch to work offline
-      const shell = await cache.match('/index.html')
-      if (shell) {
-        await cache.addAll(shellAssets(await shell.text()))
-      }
+      // Fetch the exact shell we are going to store only once. If an
+      // asset fails during an upgrade, do not replace the working shell.
+      const shell = await fetch(SHELL, { cache: 'no-cache' })
+      if (!shell.ok) throw new Error('Offline shell was not available')
+      const html = await shell.clone().text()
+      await cacheShell(cache, shell, [...STATIC_SHELL, ...shellAssets(html)])
     }).then(() => {
       self.skipWaiting()
     })
@@ -109,25 +114,27 @@ self.addEventListener('fetch', (event) => {
   // Navigations: serve cached shell first, revalidate in background
   // mode lives on the request, not on the parsed URL
   if (isSameOrigin && event.request.mode === 'navigate') {
+    const cachedShell = caches.open(CACHE).then(async (cache) => ({
+      cache,
+      cached: await cache.match(SHELL),
+    }))
+    // Keep the worker alive for the refresh without delaying the cached response.
+    event.waitUntil(cachedShell.then(({ cache, cached }) => {
+      if (cached) return refreshShell(cache, cached)
+    }).catch(() => {
+      // Background revalidation must never affect the served response.
+    }))
     event.respondWith(
       (async () => {
-        const cache = await caches.open(CACHE)
-        const cached = await cache.match('/index.html')
-        // Cached shell: return it now and revalidate without blocking the response.
-        // The fresh shell has to land under the key read above, or it is never served.
-        if (cached) {
-          refreshShell(cache).catch(() => {
-            // Background revalidation must never affect the served response
-          })
-          return cached
-        }
+        const { cache, cached } = await cachedShell
+        if (cached) return cached
         // No shell cached, fall back to network without throwing
         try {
           const networkResp = await fetch(event.request)
           return networkResp
         } catch (err) {
           // Last resort: any cached shell, then a plain non-HTML error
-          const fallback = await cache.match('/index.html')
+          const fallback = await cache.match(SHELL)
           if (fallback) return fallback
           return new Response('Offline', { status: 503, statusText: 'Offline', headers: { 'Content-Type': 'text/plain' } })
         }
@@ -135,6 +142,10 @@ self.addEventListener('fetch', (event) => {
     )
     return
   }
+
+  // Do not let a non-navigation shell request overwrite the cached shell
+  // without going through the atomic bundle-and-shell update above.
+  if (isSameOrigin && url.pathname === SHELL) return
 
   // Other same-origin static assets: cache-first (consult cache BEFORE network)
   if (isSameOrigin) {

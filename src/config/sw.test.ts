@@ -22,6 +22,7 @@ interface SwRequest {
 interface SwFetchEvent {
     request: SwRequest;
     respondWith: (response: Promise<FakeResponse>) => void;
+    waitUntil: (work: Promise<unknown>) => void;
 }
 
 type SwFetchHandler = (event: SwFetchEvent) => void;
@@ -75,6 +76,7 @@ interface HarnessOptions {
 interface Dispatch {
     intercepted: boolean;
     response?: Promise<FakeResponse>;
+    background: Promise<unknown>;
 }
 
 interface Harness {
@@ -158,13 +160,17 @@ function createHarness(options: HarnessOptions): Harness {
 
     const dispatch = (request: SwRequest): Dispatch => {
         let response: Promise<FakeResponse> | undefined;
+        let background = Promise.resolve<unknown>(undefined);
         onFetch({
             request,
             respondWith: (value: Promise<FakeResponse>) => {
                 response = value;
             },
+            waitUntil: (work: Promise<unknown>) => {
+                background = Promise.all([background, work]);
+            },
         });
-        return { intercepted: response !== undefined, response };
+        return { intercepted: response !== undefined, response, background };
     };
 
     return {
@@ -420,6 +426,47 @@ describe('public/sw.js shell updates', () => {
         await settle();
 
         expect(await (await harness.navigate('/')).text()).toBe(SHELL_V1);
+    });
+
+    it('leaves the installed shell functional after a replacement install fails to cache a bundle', async () => {
+        let online = true;
+        let network = deployment(SHELL_V1, V1_BUNDLES);
+        const harness = createHarness({ fetchImpl: (request) => (online ? network(request) : offline()) });
+        await harness.install();
+
+        network = deployment(SHELL_V2, ['/assets/index-v2.js']);
+        await expect(harness.install()).rejects.toThrow('addAll: a response was not ok');
+        online = false;
+
+        expect(await (await harness.navigate('/')).text()).toBe(SHELL_V1);
+        for (const bundle of V1_BUNDLES) {
+            expect((await fetchBundle(harness, bundle))?.status).toBe(200);
+        }
+    });
+
+    it('tracks refresh work without waiting for a new bundle to serve the old shell', async () => {
+        let network = deployment(SHELL_V1, V1_BUNDLES);
+        let releaseAssets = () => {};
+        const assetsReady = new Promise<void>((resolve) => { releaseAssets = resolve; });
+        const harness = createHarness({ fetchImpl: (request) => network(request) });
+        await harness.install();
+
+        network = async (request) => {
+            if (V2_BUNDLES.includes(cacheKey(request))) await assetsReady;
+            return deployment(SHELL_V2, V2_BUNDLES)(request);
+        };
+        const navigation = harness.dispatch({ url: `${ORIGIN}/`, method: 'GET', mode: 'navigate' });
+        expect(await (await navigation.response)?.text()).toBe(SHELL_V1);
+        releaseAssets();
+        await navigation.background;
+        expect(await (await harness.navigate('/')).text()).toBe(SHELL_V2);
+    });
+
+    it('does not route non-navigation index.html requests through the static cache writer', async () => {
+        const harness = createHarness({ fetchImpl: deployment(SHELL_V1, V1_BUNDLES) });
+        await harness.install();
+        const request = { url: `${ORIGIN}/index.html`, method: 'GET', mode: 'cors' };
+        expect(harness.dispatch(request).intercepted).toBe(false);
     });
 
     it('fetches only the shell on a launch when nothing new was deployed', async () => {
