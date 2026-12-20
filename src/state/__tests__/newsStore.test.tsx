@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import type { ReactElement } from 'react';
 import type { NewsStore } from '../newsStore';
@@ -99,6 +100,57 @@ describe('NewsProvider refresh', () => {
             expect(store().isRefreshing).toBe(false);
         }, WAIT);
         expect(store().feedHealth.filter((health) => health.status === 'loading')).toEqual([]);
+    }, TEST_TIMEOUT_MS);
+
+    it('keeps the opened story and its Save button when a delayed duplicate wins', async () => {
+        const headline = 'Same story from two newsrooms';
+        const bbcLink = 'https://example.com/bbc';
+        const nytLink = 'https://example.com/nyt';
+        // Different links, same headline and hour: the later NYT story wins deduplication.
+        const feeds = stubFeeds(
+            { 'bbc-world': rss(item(headline, bbcLink, 'Thu, 15 Oct 2026 10:05:00 GMT')) },
+            { 'nyt-world': rss(item(headline, nytLink, 'Thu, 15 Oct 2026 10:25:00 GMT')) },
+        );
+        window.history.replaceState(null, '', '/');
+        try {
+            const { default: App } = await import('../../App');
+            const user = userEvent.setup();
+            render(<App />);
+
+            await user.click(await screen.findByRole('button', { name: 'Open article' }, WAIT));
+            const reader = await screen.findByRole('dialog', { name: headline }, WAIT);
+            expect(within(reader).getByRole('link')).toHaveAttribute('href', bbcLink);
+            const save = within(reader).getByRole('button', { name: 'Save' });
+            save.focus();
+            expect(save).toHaveFocus();
+
+            feeds.releaseAll();
+            await waitFor(() => {
+                const deck = screen.getByRole('region', { name: 'Story deck' });
+                expect(within(deck).getByText('New York Times World')).toBeInTheDocument();
+            }, WAIT);
+            expect(within(screen.getByRole('dialog', { name: headline })).getByRole('link')).toHaveAttribute('href', bbcLink);
+            expect(save).toHaveFocus();
+            await user.click(save);
+            expect(within(reader).getByRole('button', { name: 'Saved' })).toHaveAttribute('aria-pressed', 'true');
+
+            await user.keyboard('{Escape}');
+            const feedList = await screen.findByRole('region', { name: 'All stories' }, WAIT);
+            expect(within(feedList).queryByRole('button', { name: `${headline} (read)` })).not.toBeInTheDocument();
+            await user.click(within(feedList).getByRole('button', { name: headline }));
+            const latest = await screen.findByRole('dialog', { name: headline }, WAIT);
+            expect(within(latest).getByRole('link')).toHaveAttribute('href', nytLink);
+
+            await user.keyboard('{Escape}');
+            await user.click(screen.getByRole('button', { name: 'Saved' }));
+            const saved = await screen.findByRole('region', { name: 'Saved stories' }, WAIT);
+            await user.click(within(saved).getByRole('button', { name: headline }));
+            const original = await screen.findByRole('dialog', { name: headline }, WAIT);
+            expect(within(original).getByRole('link')).toHaveAttribute('href', bbcLink);
+        } finally {
+            feeds.releaseAll();
+            window.history.replaceState(null, '', '/');
+        }
     }, TEST_TIMEOUT_MS);
 
     it('waits for every feed before notifying about trending stories', async () => {

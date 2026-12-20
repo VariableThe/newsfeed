@@ -16,6 +16,7 @@ import type { Filters, State, ThemePreference, View } from './newsReducer';
 import { loadPersisted, savePersisted } from './persistence';
 import {
     selectAllArticles,
+    selectArticleById,
     selectDeck,
     selectFeedHealth,
     selectFilteredArticles,
@@ -252,7 +253,7 @@ export function NewsProvider(props: { children: ReactNode }): ReactElement {
     }, []);
 
     const saveArticle = useCallback((id: string): void => {
-        const article = selectAllArticles(stateRef.current).find((a) => a.id === id);
+        const article = selectArticleById(stateRef.current, id);
         if (article) {
             dispatch({ type: 'SAVE_ARTICLE', article });
         }
@@ -267,7 +268,7 @@ export function NewsProvider(props: { children: ReactNode }): ReactElement {
             dispatch({ type: 'UNSAVE_ARTICLE', id });
             return;
         }
-        const article = selectAllArticles(current).find((a) => a.id === id);
+        const article = selectArticleById(current, id);
         if (article) {
             dispatch({ type: 'SAVE_ARTICLE', article });
         }

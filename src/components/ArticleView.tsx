@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { Bookmark, BookmarkCheck, ExternalLink, Share2, X } from 'lucide-react';
 import { useNews } from '../state/newsStore';
+import { selectArticleById } from '../state/selectors';
 import { formatDateTime, formatRelativeTime } from '../lib/format';
 import { hostFromUrl } from '../lib/format';
 import { isSafeHttpUrl } from '../lib/normalize';
@@ -22,11 +23,11 @@ function focusablesIn(root: HTMLElement): HTMLElement[] {
 }
 
 export function ArticleView({ id, onClose }: ArticleViewProps): ReactElement {
-    const { articles, saved, toggleSaved, markRead } = useNews();
+    const { articles, feeds, saved, toggleSaved, markRead } = useNews();
     const dialogRef = useRef<HTMLDivElement>(null);
     const [shareMessage, setShareMessage] = useState('');
 
-    const article = articles.find((item) => item.id === id) ?? saved.find((item) => item.id === id);
+    const article = selectArticleById({ feeds, saved }, id, articles);
     const isSaved = saved.some((item) => item.id === id);
 
     useEffect(() => {

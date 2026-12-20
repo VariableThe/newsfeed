@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { ReactElement } from 'react';
 import { Inbox, Settings2, TriangleAlert, Zap } from 'lucide-react';
 import { NewsProvider, useNews } from './state/newsStore';
@@ -33,10 +33,10 @@ function Shell(): ReactElement {
         setBase(view.kind);
     }
 
-    const closeOverlay = (): void => {
+    const closeOverlay = useCallback((): void => {
         closeArticle();
         navigate({ kind: 'feed' });
-    };
+    }, [closeArticle, navigate]);
 
     const renderBase = (): ReactElement => {
         if (isLoading) {
