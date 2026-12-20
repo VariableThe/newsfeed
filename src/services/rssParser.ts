@@ -7,6 +7,8 @@ const SUMMARY_MAX = 200;
 const EPOCH_ISO = '1970-01-01T00:00:00.000Z';
 const RSS_ROOTS = new Set(['rss', 'rdf']);
 const ATOM_ROOT = 'feed';
+// rss2json converts pubDate to UTC and drops the zone: "2026-10-15 11:30:00".
+const RSS2JSON_UTC_DATE = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/;
 
 function childText(element: Element, localName: string): string {
     for (const child of Array.from(element.children)) {
@@ -27,6 +29,13 @@ function parseDate(candidate: string | undefined): string | null {
     if (!candidate) return null;
     const time = Date.parse(candidate);
     return Number.isNaN(time) ? null : new Date(time).toISOString();
+}
+
+/** Date.parse reads a zone-less date-time as local time, so mark rss2json's UTC dates as UTC. */
+function parseJsonPubDate(candidate: unknown): string | null {
+    if (typeof candidate !== 'string') return null;
+    const utc = RSS2JSON_UTC_DATE.exec(candidate.trim());
+    return parseDate(utc ? `${utc[1]}T${utc[2]}Z` : candidate);
 }
 
 function truncateSummary(text: string): string {
@@ -282,7 +291,7 @@ function jsonItemToArticle(
         source: source.name,
         sourceId: source.id,
         sourceUrl,
-        timestamp: parseDate(typeof raw.pubDate === 'string' ? raw.pubDate : undefined)
+        timestamp: parseJsonPubDate(raw.pubDate)
             ?? (fallbackIso ? parseDate(fallbackIso) : null)
             ?? EPOCH_ISO,
         importance: 'normal',
