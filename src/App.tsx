@@ -100,7 +100,7 @@ function Shell(): ReactElement {
                         newsfeed
                     </h1>
                     <p className="mt-0.5 text-[11px] font-medium leading-none text-[var(--color-secondary-text)]">
-                        {isLoading ? 'Loading…' : `${deck.length} stories to swipe`}
+                        {(isLoading || isRefreshing) && deck.length === 0 ? 'Loading…' : `${deck.length} stories to swipe`}
                     </p>
                 </div>
                 <button

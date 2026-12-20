@@ -163,10 +163,9 @@ export function NewsProvider(props: { children: ReactNode }): ReactElement {
             for (const sourceId of FEED_IDS) {
                 dispatch({ type: 'FEED_START', sourceId });
             }
-            const outcomes = await refreshAll();
-            for (const outcome of outcomes) {
-                applyOutcome(outcome);
-            }
+            // Show each feed as soon as it lands instead of waiting for the slowest one.
+            // Notifications still wait for the whole refresh, so trending sees every feed.
+            await refreshAll({ onOutcome: applyOutcome });
             notifyPendingRef.current = true;
         } finally {
             setRefreshingCount((count) => count - 1);

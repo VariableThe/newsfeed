@@ -230,6 +230,31 @@ describe('feedService', () => {
             expect(maxInFlight).toBeLessThanOrEqual(2);
             expect(maxInFlight).toBeGreaterThan(1);
         });
+
+        it('reports each outcome as soon as that feed finishes', async () => {
+            const xml = '<rss><channel><title>empty</title></channel></rss>';
+            let releaseSlow: () => void = () => {};
+            const slow = new Promise<void>((resolve) => {
+                releaseSlow = resolve;
+            });
+            stubFetch(async (url: unknown) => {
+                if (String(url) === '/feeds/bbc-world') await slow;
+                return fakeResponse(xml);
+            });
+            const reported: string[] = [];
+
+            const done = refreshAll({ force: true, onOutcome: (outcome) => reported.push(outcome.sourceId) });
+            await vi.waitFor(() => {
+                expect(reported).toHaveLength(FEED_IDS.length - 1);
+            });
+            expect(reported).not.toContain('bbc-world');
+
+            releaseSlow();
+            const outcomes = await done;
+            expect(reported).toHaveLength(FEED_IDS.length);
+            expect(reported.at(-1)).toBe('bbc-world');
+            expect(outcomes.map((o) => o.sourceId)).toEqual(FEED_IDS);
+        });
     });
 
     describe('estimateReadMinutes', () => {

@@ -18,6 +18,7 @@ export function DeckView(): ReactElement {
         saved,
         trendingIds,
         isLoading,
+        isRefreshing,
         openArticle,
         markRead,
         toggleSaved,
@@ -89,7 +90,9 @@ export function DeckView(): ReactElement {
         };
     }, []);
 
-    if (isLoading && deck.length === 0) {
+    // Feeds land one at a time, so during a refresh an empty deck can just mean
+    // that its stories have not arrived yet.
+    if ((isLoading || isRefreshing) && deck.length === 0) {
         return (
             <div role="status" aria-label="Loading stories" className="flex h-full flex-col gap-4 p-5">
                 <div className="h-56 animate-pulse rounded-3xl bg-[var(--color-card-border)]" />
