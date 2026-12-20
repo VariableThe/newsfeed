@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { parseRss, parseFeedJson } from '../rssParser';
 import type { FeedSource } from '../../types';
 
@@ -252,7 +252,7 @@ describe('parseFeedJson', () => {
 
         const markets = must(articles.find((a) => a.headline === 'Markets rally as inflation cools'), 'markets');
         expect(markets.sourceUrl).toBe('https://bbc.com/news/articles/markets-rally');
-        expect(Date.parse(markets.timestamp)).toBe(Date.parse('2026-10-15 11:30:00'));
+        expect(markets.timestamp).toBe('2026-10-15T11:30:00.000Z');
         expect(markets.summary).toBe('Global stocks rose sharply on Thursday.');
         expect(markets.fullStory).toBe(
             'Global stocks rose sharply on Thursday as inflation data came in cooler than expected across major economies.',
@@ -260,6 +260,22 @@ describe('parseFeedJson', () => {
         expect(markets.hasFullContent).toBe(true);
         expect(markets.imageUrl).toBe('https://ichef.bbci.co.uk/news/800/cpsprod/markets.jpg');
         expect(markets.importance).toBe('normal');
+    });
+
+    it('reads the zone-less rss2json pubDate as UTC in any local time zone', () => {
+        // rss2json reports the publisher's "Sat, 19 Dec 2026 12:31:02 +0530" as "2026-12-19 07:01:02".
+        const feed = (pubDate: string) => ({ status: 'ok', items: [{ title: 'T', link: 'https://example.com/t', pubDate }] });
+        try {
+            for (const zone of ['UTC', 'Asia/Kolkata', 'America/New_York']) {
+                vi.stubEnv('TZ', zone);
+                expect(parseFeedJson(feed('2026-12-19 07:01:02'), BBC)[0].timestamp).toBe('2026-12-19T07:01:02.000Z');
+                expect(parseFeedJson(feed('Sat, 19 Dec 2026 12:31:02 +0530'), BBC)[0].timestamp).toBe(
+                    '2026-12-19T07:01:02.000Z',
+                );
+            }
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it('falls back to an image enclosure when the thumbnail is empty', () => {
