@@ -69,7 +69,13 @@ export async function refreshFeed(
 }
 
 export async function refreshAll(
-    opts?: { signal?: AbortSignal; force?: boolean; concurrency?: number },
+    opts?: {
+        signal?: AbortSignal;
+        force?: boolean;
+        concurrency?: number;
+        /** Called with each feed's outcome as soon as that feed finishes. */
+        onOutcome?: (outcome: RefreshOutcome) => void;
+    },
 ): Promise<RefreshOutcome[]> {
     const concurrency = Math.max(1, Math.floor(opts?.concurrency ?? DEFAULT_CONCURRENCY));
     const results: RefreshOutcome[] = new Array(FEED_IDS.length);
@@ -85,6 +91,7 @@ export async function refreshAll(
                 const message = err instanceof Error ? err.message : 'refresh failed';
                 results[index] = { sourceId: FEED_IDS[index], ok: false, count: 0, error: message };
             }
+            opts?.onOutcome?.(results[index]);
         }
     }
 

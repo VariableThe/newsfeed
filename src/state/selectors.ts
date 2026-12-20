@@ -12,12 +12,28 @@ export interface FeedHealth {
     fetchedAt?: string;
 }
 
-export function selectAllArticles(state: State): NewsArticle[] {
+export function selectAllArticles(state: Pick<State, 'feeds'>): NewsArticle[] {
     const merged: NewsArticle[] = [];
     for (const feedState of Object.values(state.feeds)) {
         merged.push(...feedState.articles);
     }
     return sortByRecency(dedupeArticles(merged));
+}
+
+export function selectArticleById(
+    state: Pick<State, 'feeds' | 'saved'>,
+    id: string,
+    visibleArticles: readonly NewsArticle[] = selectAllArticles(state),
+): NewsArticle | undefined {
+    const visible = visibleArticles.find((article) => article.id === id);
+    if (visible) return visible;
+
+    // A later feed can win deduplication without invalidating a story the reader has open.
+    for (const feed of Object.values(state.feeds)) {
+        const article = feed.articles.find((item) => item.id === id);
+        if (article) return article;
+    }
+    return state.saved.find((article) => article.id === id);
 }
 
 export function selectMatchesQuery(article: NewsArticle, query: string): boolean {

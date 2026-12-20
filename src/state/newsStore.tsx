@@ -16,6 +16,7 @@ import type { Filters, State, ThemePreference, View } from './newsReducer';
 import { loadPersisted, savePersisted } from './persistence';
 import {
     selectAllArticles,
+    selectArticleById,
     selectDeck,
     selectFeedHealth,
     selectFilteredArticles,
@@ -163,10 +164,9 @@ export function NewsProvider(props: { children: ReactNode }): ReactElement {
             for (const sourceId of FEED_IDS) {
                 dispatch({ type: 'FEED_START', sourceId });
             }
-            const outcomes = await refreshAll();
-            for (const outcome of outcomes) {
-                applyOutcome(outcome);
-            }
+            // Show each feed as soon as it lands instead of waiting for the slowest one.
+            // Notifications still wait for the whole refresh, so trending sees every feed.
+            await refreshAll({ onOutcome: applyOutcome });
             notifyPendingRef.current = true;
         } finally {
             setRefreshingCount((count) => count - 1);
@@ -253,7 +253,7 @@ export function NewsProvider(props: { children: ReactNode }): ReactElement {
     }, []);
 
     const saveArticle = useCallback((id: string): void => {
-        const article = selectAllArticles(stateRef.current).find((a) => a.id === id);
+        const article = selectArticleById(stateRef.current, id);
         if (article) {
             dispatch({ type: 'SAVE_ARTICLE', article });
         }
@@ -268,7 +268,7 @@ export function NewsProvider(props: { children: ReactNode }): ReactElement {
             dispatch({ type: 'UNSAVE_ARTICLE', id });
             return;
         }
-        const article = selectAllArticles(current).find((a) => a.id === id);
+        const article = selectArticleById(current, id);
         if (article) {
             dispatch({ type: 'SAVE_ARTICLE', article });
         }

@@ -130,4 +130,12 @@ describe('DeckView', () => {
         render(<DeckView />);
         expect(screen.getByRole('status', { name: 'Loading stories' })).toBeInTheDocument();
     });
+
+    it('keeps the loading status while other feeds are still arriving', () => {
+        // One feed has landed, but none of its stories are in the deck (read or filtered out).
+        state.store = createStore({ deck: [], articles: [first], isLoading: false, isRefreshing: true });
+        render(<DeckView />);
+        expect(screen.getByRole('status', { name: 'Loading stories' })).toBeInTheDocument();
+        expect(screen.queryByText("You're all caught up")).not.toBeInTheDocument();
+    });
 });

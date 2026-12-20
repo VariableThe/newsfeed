@@ -3,7 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import App from '../../App';
-import { createStore } from './helpers';
+import { createStore, makeArticle } from './helpers';
 
 const state = vi.hoisted(() => ({ store: {} as Record<string, unknown> }));
 
@@ -33,6 +33,15 @@ describe('App shell', () => {
         mockShell({ isLoading: true });
         render(<App />);
         expect(screen.getByRole('status', { name: 'Loading stories' })).toBeInTheDocument();
+    });
+
+    it('keeps saying it is loading while feeds are still arriving and the deck is empty', () => {
+        // One feed has landed, but none of its stories are in the deck (read or filtered out).
+        mockShell({ articles: [makeArticle()], isRefreshing: true });
+        render(<App />);
+        expect(screen.getByText('Loading…')).toBeInTheDocument();
+        expect(screen.queryByText('0 stories to swipe')).not.toBeInTheDocument();
+        expect(screen.queryByText("You're all caught up")).not.toBeInTheDocument();
     });
 
     it('renders an honest error state with a working retry', async () => {
