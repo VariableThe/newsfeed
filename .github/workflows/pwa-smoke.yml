@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   pwa-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -31,8 +31,6 @@ jobs:
           "$RUNNER_TEMP/newsfeed-pwa/node_modules/.bin/playwright" install --with-deps --only-shell chromium
 
       - name: Verify offline lifecycle on localhost
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git show "$BASE_SHA:public/sw.js" > "$RUNNER_TEMP/newsfeed-base-sw.js"
+          git show "HEAD^1:public/sw.js" > "$RUNNER_TEMP/newsfeed-base-sw.js"
           NODE_PATH="$RUNNER_TEMP/newsfeed-pwa/node_modules" NEWSFEED_BASE_WORKER="$RUNNER_TEMP/newsfeed-base-sw.js" node --test scripts/pwa-smoke.cjs
