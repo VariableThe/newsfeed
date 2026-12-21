@@ -86,13 +86,39 @@ async function withFixture(run, worker = newWorker) {
 
 async function openBuild(context, origin, build) {
   const page = await context.newPage()
+  const network = []
+  page.on('response', (res) => {
+    network.push([res.url().replace(origin, ''), res.status(), res.fromServiceWorker()])
+  })
+  page.on('requestfailed', (req) => {
+    network.push([req.url().replace(origin, ''), req.failure()?.errorText])
+  })
   const response = await page.goto(origin, { timeout: 12_000 })
   assert.equal(response?.status(), 200, 'Expected a working shell navigation')
-  await page.waitForFunction((expected) => (
-    document.body.dataset.shell === expected
-    && document.body.dataset.bundle === expected
-    && getComputedStyle(document.body).getPropertyValue('--fixture-build').trim() === expected
-  ), build, { timeout: 10_000 })
+  try {
+    await page.waitForFunction((expected) => (
+      document.body.dataset.shell === expected
+      && document.body.dataset.bundle === expected
+      && getComputedStyle(document.body).getPropertyValue('--fixture-build').trim() === expected
+    ), build, { timeout: 10_000 })
+  } catch (error) {
+    const actual = await page.evaluate(async (cacheName) => {
+      const cache = await caches.open(cacheName)
+      const shell = await cache.match('/index.html')
+      const html = (await shell?.text()) || ''
+      return {
+        shell: document.body.dataset.shell,
+        bundle: document.body.dataset.bundle,
+        style: getComputedStyle(document.body).getPropertyValue('--fixture-build').trim(),
+        controlled: Boolean(navigator.serviceWorker.controller),
+        cachedShell: html.match(/data-shell="([^"]+)"/)?.[1],
+        cachedAssets: (await cache.keys()).map((req) => new URL(req.url).pathname),
+      }
+    }, cacheName)
+    throw new Error('Build ' + build + ' was not rendered: ' + JSON.stringify({ actual, network }), {
+      cause: error,
+    })
+  }
   return page
 }
 
