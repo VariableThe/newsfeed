@@ -35,7 +35,7 @@ async function refreshShell(cache, cached) {
   if (!response.ok) return
   const html = await response.clone().text()
   const assets = shellAssets(html)
-  if (await cached.clone().text() === html) {
+  if (await cached.text() === html) {
     const cachedAssets = await Promise.all(assets.map((path) => cache.match(path)))
     if (cachedAssets.every(Boolean)) return
   }
@@ -114,13 +114,15 @@ self.addEventListener('fetch', (event) => {
   // Navigations: serve cached shell first, revalidate in background
   // mode lives on the request, not on the parsed URL
   if (isSameOrigin && event.request.mode === 'navigate') {
-    const cachedShell = caches.open(CACHE).then(async (cache) => ({
-      cache,
-      cached: await cache.match(SHELL),
-    }))
+    const cachedShell = caches.open(CACHE).then(async (cache) => {
+      const cached = await cache.match(SHELL)
+      // The browser consumes the navigation body as soon as respondWith resolves.
+      // Give refresh its own body before handing the original to the browser.
+      return { cache, cached, refreshCopy: cached?.clone() }
+    })
     // Keep the worker alive for the refresh without delaying the cached response.
-    event.waitUntil(cachedShell.then(({ cache, cached }) => {
-      if (cached) return refreshShell(cache, cached)
+    event.waitUntil(cachedShell.then(({ cache, refreshCopy }) => {
+      if (refreshCopy) return refreshShell(cache, refreshCopy)
     }).catch(() => {
       // Background revalidation must never affect the served response.
     }))

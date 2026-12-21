@@ -35,6 +35,7 @@ class FakeResponse {
     readonly statusText: string;
     readonly body: string;
     readonly headers: Record<string, string>;
+    private bodyUsed = false;
 
     constructor(body: string, init: { status?: number; statusText?: string; headers?: Record<string, string> } = {}) {
         this.body = body;
@@ -54,6 +55,7 @@ class FakeResponse {
     }
 
     clone(): FakeResponse {
+        if (this.bodyUsed) throw new TypeError('Body has already been read');
         return new FakeResponse(this.body, {
             status: this.status,
             statusText: this.statusText,
@@ -62,6 +64,8 @@ class FakeResponse {
     }
 
     text(): Promise<string> {
+        if (this.bodyUsed) return Promise.reject(new TypeError('Body has already been read'));
+        this.bodyUsed = true;
         return Promise.resolve(this.body);
     }
 }
@@ -111,11 +115,11 @@ function createHarness(options: HarnessOptions): Harness {
             if (responses.some((response) => !response.ok)) {
                 throw new TypeError('addAll: a response was not ok');
             }
-            requests.forEach((request, index) => store.set(cacheKey(request), responses[index]));
+            requests.forEach((request, index) => store.set(cacheKey(request), responses[index].clone()));
         },
-        match: async (request: string | SwRequest) => store.get(cacheKey(request)),
+        match: async (request: string | SwRequest) => store.get(cacheKey(request))?.clone(),
         put: async (request: string | SwRequest, response: FakeResponse) => {
-            store.set(cacheKey(request), response);
+            store.set(cacheKey(request), response.clone());
         },
     };
 
@@ -442,6 +446,26 @@ describe('public/sw.js shell updates', () => {
         for (const bundle of V1_BUNDLES) {
             expect((await fetchBundle(harness, bundle))?.status).toBe(200);
         }
+    });
+
+    it('refreshes the shell after the navigation body was already consumed', async () => {
+        const original = deployment(SHELL_V1, V1_BUNDLES);
+        const updated = deployment(SHELL_V2, V2_BUNDLES);
+        let network = original;
+        let releaseShell = () => {};
+        const shellReady = new Promise<void>((resolve) => { releaseShell = resolve; });
+        const harness = createHarness({ fetchImpl: (request) => network(request) });
+        await harness.install();
+
+        network = async (request) => {
+            if (cacheKey(request) === '/index.html') await shellReady;
+            return updated(request);
+        };
+        const navigation = harness.dispatch({ url: `${ORIGIN}/`, method: 'GET', mode: 'navigate' });
+        expect(await (await navigation.response)?.text()).toBe(SHELL_V1);
+        releaseShell();
+        await navigation.background;
+        expect(await (await harness.navigate('/')).text()).toBe(SHELL_V2);
     });
 
     it('tracks refresh work without waiting for a new bundle to serve the old shell', async () => {
