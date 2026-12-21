@@ -6,6 +6,7 @@ const { readFileSync } = require('node:fs')
 const { createServer } = require('node:http')
 const { join } = require('node:path')
 const { test } = require('node:test')
+const { setTimeout: delay } = require('node:timers/promises')
 const { chromium } = require('playwright')
 
 const newWorker = readFileSync(join(__dirname, '../public/sw.js'), 'utf8')
@@ -129,13 +130,21 @@ async function waitForControl(page) {
 }
 
 async function waitForCachedBuild(page, build) {
-  await page.waitForFunction(async ({ cacheName, build }) => {
-    const cache = await caches.open(cacheName)
-    const shell = await cache.match('/index.html')
-    return (await shell?.text())?.includes('data-shell="' + build + '"')
-      && Boolean(await cache.match('/assets/bundle-' + build + '.js'))
-      && Boolean(await cache.match('/assets/bundle-' + build + '.css'))
-  }, { cacheName, build }, { timeout: 10_000 })
+  // Playwright's waitForFunction polls synchronously; an async predicate's
+  // Promise is truthy even if the eventual CacheStorage result is false.
+  const deadline = Date.now() + 10_000
+  do {
+    const found = await page.evaluate(async ({ cacheName, build }) => {
+      const cache = await caches.open(cacheName)
+      const shell = await cache.match('/index.html')
+      return (await shell?.text())?.includes('data-shell="' + build + '"')
+        && Boolean(await cache.match('/assets/bundle-' + build + '.js'))
+        && Boolean(await cache.match('/assets/bundle-' + build + '.css'))
+    }, { cacheName, build })
+    if (found) return
+    await delay(50)
+  } while (Date.now() < deadline)
+  assert.fail('Build ' + build + ' was not committed to the offline cache')
 }
 
 async function updateWorker(page, expectedState) {
