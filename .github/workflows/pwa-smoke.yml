@@ -1,0 +1,38 @@
+name: PWA browser smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - public/sw.js
+      - scripts/pwa-smoke.cjs
+      - .github/workflows/pwa-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  pwa-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
+      - name: Install the pinned Chromium test runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/newsfeed-pwa" --ignore-scripts --no-save --no-package-lock playwright@1.57.0
+          "$RUNNER_TEMP/newsfeed-pwa/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+
+      - name: Verify offline lifecycle on localhost
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE_SHA:public/sw.js" > "$RUNNER_TEMP/newsfeed-base-sw.js"
+          NODE_PATH="$RUNNER_TEMP/newsfeed-pwa/node_modules" NEWSFEED_BASE_WORKER="$RUNNER_TEMP/newsfeed-base-sw.js" node --test scripts/pwa-smoke.cjs
